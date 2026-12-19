@@ -1,0 +1,13 @@
+# 编译产物
+code/output/
+result
+*.o
+*.out
+
+# 原始大体型视频（仅保留小体积演示视频）
+video/2026-*.avi
+
+# 开发过程文件（最终可用代码为 code/result.cpp）
+code/detect.cpp
+code/video_detect.cpp
+code/compile_flags.txt
