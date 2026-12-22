@@ -1,6 +1,8 @@
 # 编译产物
 code/output/
 result
+result_output.mp4
+result_output.avi
 *.o
 *.out
 
@@ -10,4 +12,19 @@ video/2026-*.avi
 # 开发过程文件（最终可用代码为 code/result.cpp）
 code/detect.cpp
 code/video_detect.cpp
-code/compile_flags.txt
+code/center.cpp
+code/predict.cpp
+code/verify.cpp
+code/ekf.cpp
+tools/
+
+# 标定/校验日志与截图
+center_log.csv
+offset_samples.csv
+offset_samples/
+verify_log.csv
+verify_result.mp4
+verify_summary.png
+ekf_log.csv
+ekf_result.mp4
+ekf_summary.png
