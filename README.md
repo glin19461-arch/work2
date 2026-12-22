@@ -12,6 +12,7 @@
 作业2/
 ├── README.md                          # 本说明（重点介绍 EKF 实现）
 ├── .gitignore
+├── demo.mp4                           # result.cpp 运行效果演示视频（双栏：视频 + EKF 实时数据）
 ├── code/
 │   ├── result.cpp                     # 最终可用代码
 │   └── compile_flags.txt              # clangd 头文件提示（可选）
@@ -32,6 +33,7 @@
     2. 将广播乘法 `[1,4,8400] × [1,8400]` 常量展开为同形 `[1,4,8400]`。
   - 输入：`images [1,3,640,640]`；输出：`output0 [1,5,8400]`，表示 `[cx, cy, w, h, score]`（1 类 `robot_car`，score 已为 0~1）。
 - **演示视频**：`video/demo.mp4`；有完整视频时可放到 `video/2026-12-09_23-27-42_1796830062206667_0000_g1.avi`，或通过命令行参数传入路径。
+- **运行效果预览**：仓库根目录 `demo.mp4` 是使用 `code/result.cpp` 处理完整视频前 600 帧录制的 20 秒双栏演示（1440×540，H.264），可直接播放查看左侧绿/红框与右侧 EKF 数据面板效果。
 - **OpenCV 4.x**：需包含 `core、imgproc、imgcodecs、highgui、videoio、dnn` 模块。
 - **编译器**：g++，支持 C++17。
 
