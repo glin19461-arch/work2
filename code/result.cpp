@@ -31,6 +31,13 @@ struct OffsetSample
     double innerMinusOuterY = 0.0;
 };
 
+struct VisPlate
+{
+    Point2f center;
+    array<Point2f, 4> quad;
+    double barDist = 0.0;
+};
+
 struct PlateSet
 {
     array<Point2f, 4> centers;
@@ -50,6 +57,7 @@ struct DashData
     long long frame = 0;
     bool hasYolo = false;
     double yoloX = 0.0, yoloY = 0.0, yoloConf = 0.0;
+    int visiblePlates = 0;
     bool hasPlateSample = false;
     bool layerKnown = false;
     bool isUpper = false;
@@ -93,6 +101,92 @@ static vector<Bar> detectBars(const Mat& frame)
     }
     sort(bars.begin(), bars.end(), [](const Bar& a, const Bar& b) { return a.c.x < b.c.x; });
     return bars;
+}
+
+static vector<VisPlate> detectVisiblePlates(const Mat& frame)
+{
+    Mat hsv, rangeMask, inv;
+    cvtColor(frame, hsv, COLOR_BGR2HSV);
+    inRange(hsv, Scalar(0, 0, 0), Scalar(179, 255, 134), rangeMask);
+    bitwise_not(rangeMask, inv);
+
+    vector<vector<Point>> contours;
+    findContours(inv.clone(), contours, RETR_EXTERNAL, CHAIN_APPROX_SIMPLE);
+
+    struct BarTarget
+    {
+        Point2f center;
+        double area;
+    };
+    vector<BarTarget> targets;
+    for (const auto& c : contours)
+    {
+        double area = contourArea(c);
+        if (area < 150 || area > 1000) continue;
+        Rect box = boundingRect(c);
+        targets.push_back({Point2f((float)(box.x + box.width / 2), (float)(box.y + box.height / 2)), area});
+    }
+
+    int n = (int)targets.size();
+    vector<VisPlate> plates;
+    if (n < 2) return plates;
+
+    vector<double> minDy(n, 1e9);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            if (i == j) continue;
+            double dy = fabs((double)targets[i].center.y - targets[j].center.y);
+            if (dy < minDy[i]) minDy[i] = dy;
+        }
+    }
+    vector<double> sortedDy = minDy;
+    sort(sortedDy.begin(), sortedDy.end());
+    double yThreshold = sortedDy[sortedDy.size() / 2] * 2.0;
+
+    vector<bool> used(n, false);
+    for (int i = 0; i < n; ++i)
+    {
+        if (used[i] || minDy[i] > yThreshold) continue;
+        int best = -1;
+        double bestDy = yThreshold;
+        for (int j = 0; j < n; ++j)
+        {
+            if (i == j || used[j]) continue;
+            double dy = fabs((double)targets[i].center.y - targets[j].center.y);
+            if (dy <= bestDy)
+            {
+                bestDy = dy;
+                best = j;
+            }
+        }
+        if (best < 0) continue;
+        used[i] = used[best] = true;
+
+        const BarTarget& a = targets[i];
+        const BarTarget& b = targets[best];
+        double dx = fabs((double)a.center.x - b.center.x);
+        if (dx < 68.0 || dx > 97.0) continue;
+
+        Point2f p1 = a.center;
+        Point2f p2 = b.center;
+        if (p1.x > p2.x) swap(p1, p2);
+        Point2f dir = p2 - p1;
+        float dist = (float)norm(dir);
+        if (dist <= 0.0f) continue;
+        Point2f u = dir / dist;
+        Point2f nrm(-u.y, u.x);
+        float plateArea = (float)((a.area + b.area) / 2.0 * 15.0);
+        float halfH = plateArea / dist / 2.0f;
+
+        VisPlate vp;
+        vp.center = (p1 + p2) * 0.5f;
+        vp.quad = {p1 - nrm * halfH, p2 - nrm * halfH, p2 + nrm * halfH, p1 + nrm * halfH};
+        vp.barDist = dx;
+        plates.push_back(vp);
+    }
+    return plates;
 }
 
 static OffsetSample findOffsetSample(const vector<Bar>& bars, float ycx, float yw)
@@ -315,7 +409,7 @@ static Mat buildDashboard(const DashData& d)
     if (d.hasPlateSample)
         layerTxt = d.layerKnown ? (d.isUpper ? "upper" : "lower") : "unknown";
     vector<string> obsLines = {
-        format("frame %05lld   YOLO %s  conf=%.2f", d.frame, d.hasYolo ? "ON" : "OFF", d.yoloConf),
+        format("frame %05lld  YOLO %s %.2f  vis=%d", d.frame, d.hasYolo ? "ON " : "OFF", d.yoloConf, d.visiblePlates),
         d.hasYolo ? format("car center  (%7.1f, %7.1f)", d.yoloX, d.yoloY) : string("car center  --"),
         format("armor obs   %-7s  S=%.1f px  count=%lld", layerTxt.c_str(), d.S, d.plateObsCount),
         format("offsets     a=%.1f (1.500S)  b=%.1f (1.478S)", 1.500 * d.S, 1.478 * d.S),
@@ -384,7 +478,7 @@ static Mat buildDashboard(const DashData& d)
             format("upper  A(%6.1f,%6.1f)  B(%6.1f,%6.1f)", d.plateCenters[0].x, d.plateCenters[0].y, d.plateCenters[1].x, d.plateCenters[1].y),
             format("lower  A(%6.1f,%6.1f)  B(%6.1f,%6.1f)", d.plateCenters[2].x, d.plateCenters[2].y, d.plateCenters[3].x, d.plateCenters[3].y),
             format("plate box %.1f x %.1f px   dt = 0.10 s", d.boxW, d.boxH),
-            format("current armor box: %s", d.hasPlateSample ? (d.layerKnown ? (d.isUpper ? "upper layer" : "lower layer") : "detected") : "none")
+            format("visible current armor boxes: %d", d.visiblePlates)
         };
         for (size_t i = 0; i < predLines.size(); ++i)
         {
@@ -612,6 +706,7 @@ int main(int argc, char** argv)
             vector<Bar> bars = detectBars(frame);
             offSample = findOffsetSample(bars, centers[bestIdx].x, (float)boxes[bestIdx].width);
         }
+        vector<VisPlate> visPlates = detectVisiblePlates(frame);
 
         bool layerKnown = false;
         bool isUpper = false;
@@ -764,6 +859,7 @@ int main(int argc, char** argv)
             dash.yoloY = centers[bestIdx].y;
             dash.yoloConf = bestConf;
         }
+        dash.visiblePlates = (int)visPlates.size();
         dash.hasPlateSample = offSample.valid;
         dash.layerKnown = layerKnown;
         dash.isUpper = isUpper;
@@ -826,7 +922,25 @@ int main(int argc, char** argv)
             circle(vis, VP(centers[bestIdx].x, centers[bestIdx].y), 3, Scalar(165, 165, 165), -1);
         }
 
-        if (offSample.valid)
+        auto drawArmorQuad = [&](const array<Point2f, 4>& quad, Scalar color, int thick)
+        {
+            Point pts[4];
+            for (int k = 0; k < 4; ++k)
+                pts[k] = VP(quad[k].x, quad[k].y);
+            const Point* pptr[1] = {pts};
+            int npts[1] = {4};
+            polylines(vis, pptr, npts, 1, true, color, thick, LINE_AA);
+        };
+
+        if (!visPlates.empty())
+        {
+            for (const auto& vp : visPlates)
+            {
+                drawArmorQuad(vp.quad, Scalar(0, 255, 0), 2);
+                circle(vis, VP(vp.center.x, vp.center.y), 4, Scalar(0, 255, 0), -1);
+            }
+        }
+        else if (offSample.valid)
         {
             double S = offSample.innerSpacing;
             int bw = max(6, cvRound(S * sX));
@@ -841,13 +955,49 @@ int main(int argc, char** argv)
         if (initialized)
         {
             const PlateSet& ps = frec.plates;
-            int bw = max(6, cvRound(ps.boxW * sX));
-            int bh = max(8, cvRound(ps.boxH * sY));
-            for (int i = 0; i < 4; ++i)
+            array<Point2f, 4> curCenters;
+            if (visPlates.empty())
             {
-                Point c = VP(ps.centers[i].x, ps.centers[i].y);
-                rectangle(vis, Point(c.x - bw / 2, c.y - bh / 2),
-                          Point(c.x + bw / 2, c.y + bh / 2), Scalar(0, 0, 255), 2);
+                int bw = max(6, cvRound(ps.boxW * sX));
+                int bh = max(8, cvRound(ps.boxH * sY));
+                for (int i = 0; i < 4; ++i)
+                {
+                    Point c = VP(ps.centers[i].x, ps.centers[i].y);
+                    rectangle(vis, Point(c.x - bw / 2, c.y - bh / 2),
+                              Point(c.x + bw / 2, c.y + bh / 2), Scalar(0, 0, 255), 2);
+                }
+            }
+            else
+            {
+                double S = lastS;
+                double th = X.at<double>(2);
+                double cx = X.at<double>(0), cy = X.at<double>(1);
+                double a = 1.500 * S, b = 1.478 * S;
+                double dyU = -1.330 * S, dyL = -0.881 * S;
+                curCenters[0] = Point2f((float)(cx + a * sin(th)), (float)(cy + dyU));
+                curCenters[1] = Point2f((float)(cx - a * sin(th)), (float)(cy + dyU));
+                curCenters[2] = Point2f((float)(cx + b * cos(th)), (float)(cy + dyL));
+                curCenters[3] = Point2f((float)(cx - b * cos(th)), (float)(cy + dyL));
+
+                for (const auto& vp : visPlates)
+                {
+                    int bi = 0;
+                    double bestD = norm(vp.center - curCenters[0]);
+                    for (int k = 1; k < 4; ++k)
+                    {
+                        double d = norm(vp.center - curCenters[k]);
+                        if (d < bestD)
+                        {
+                            bestD = d;
+                            bi = k;
+                        }
+                    }
+                    Point2f shift = ps.centers[bi] - curCenters[bi];
+                    array<Point2f, 4> predQuad;
+                    for (int k = 0; k < 4; ++k)
+                        predQuad[k] = vp.quad[k] + shift;
+                    drawArmorQuad(predQuad, Scalar(0, 0, 255), 2);
+                }
             }
         }
 
